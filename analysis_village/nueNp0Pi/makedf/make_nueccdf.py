@@ -35,8 +35,8 @@ def make_mcnudf_nuecc(f,**args):
 
     # particle counts w/ threshold
     for identifier, (particle, threshold) in TRUE_KE_THRESHOLDS.items():
-        this_KE = mcprimdf[np.abs(mcprimdf.pdg)==PDG[particle][0]].genE - PDG[particle][2]
-        mcdf = multicol_add(mcdf, ((np.abs(mcprimdf.pdg)==PDG[particle][0]) & (this_KE > threshold)).groupby(level=[0,1]).sum().rename(identifier))
+        this_KE = mcprimdf[np.abs(mcprimdf.pdg)==PDG[particle][0]].genE - (0.000510998950 if particle == "electron" else PDG[particle][2])  # GeV
+        mcdf = multicol_add(mcdf, ((np.abs(mcprimdf.pdg)==PDG[particle][0]) & (this_KE > threshold / 1000.)).groupby(level=[0,1]).sum().rename(identifier))
 
     return mcdf
 

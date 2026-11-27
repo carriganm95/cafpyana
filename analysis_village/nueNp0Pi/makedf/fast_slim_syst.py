@@ -1,4 +1,6 @@
-"""Low-memory, fast replacement for makedf.getsyst.getsyst in slim mode."""
+"""Low-memory, fast replacement for makedf.getsyst.getsyst in slim mode.
++/- n sigma knobs: weight read off a cubic spline through all stored points
+(SIGMA_MODE = "spline" | "linear" | "linear_ps1" = old +1-sigma-only method)."""
 import zlib
 import numpy as np
 import pandas as pd
@@ -6,22 +8,49 @@ import awkward as ak
 
 WGT_BRANCH = "rec.mc.nu.wgt.univ"
 CHUNK_ENTRIES = 1000
+SIGMA_MODE = "linear"
+SIGMA_ORDER = (+1, -1, +2, -2, +3, -3)
 _stock_getsyst = None
 
 
 def _throws(name, nuniv):
-    """One standard-normal throw per universe, reproducible from (knob name, universe)."""
     return np.array([np.random.RandomState(zlib.crc32((name + str(i)).encode())).normal(0, 1)
                      for i in range(nuniv)])
 
 
+def _sigma_response(stored, z, mode):
+    n_nu, n_st = stored.shape
+    sig = np.asarray(SIGMA_ORDER[:n_st], dtype=float)
+    if mode == "linear_ps1":
+        return 1.0 + (stored[:, [0]] - 1.0) * z[None, :]
+    x = np.concatenate([sig, [0.0]])
+    y = np.concatenate([stored, np.ones((n_nu, 1))], axis=1)
+    order = np.argsort(x)
+    x, y = x[order], y[:, order]
+    lo, hi = x[0], x[-1]
+    if mode == "linear":
+        idx = np.clip(np.searchsorted(x, z, side="right") - 1, 0, len(x) - 2)
+        t = (z - x[idx]) / (x[idx + 1] - x[idx])
+        return y[:, idx] + t[None, :] * (y[:, idx + 1] - y[:, idx])
+    if mode == "spline":
+        from scipy.interpolate import CubicSpline
+        cs = CubicSpline(x, y, axis=1)
+        out = cs(np.clip(z, lo, hi))
+        below, above = z < lo, z > hi
+        if below.any():
+            out[:, below] += cs(lo, 1)[:, None] * (z[below] - lo)[None, :]
+        if above.any():
+            out[:, above] += cs(hi, 1)[:, None] * (z[above] - hi)[None, :]
+        return out
+    raise ValueError("unknown SIGMA_MODE %r" % mode)
+
+
 def fast_getsyst(f, systematics, nuind, multisim_nuniv=100, slim=False, slimname="slim"):
-    if not slim:                      # per-knob output: leave to the stock reader
+    if not slim:
         return _stock_getsyst(f, systematics, nuind, multisim_nuniv=multisim_nuniv,
                               slim=slim, slimname=slimname)
     if "globalTree" not in f:
         return pd.DataFrame(index=nuind.index)
-
     g = f["globalTree"]
     names = [n for n in g["global/wgts/wgts.name"].arrays(library="np")["wgts.name"][0]]
     types = np.asarray(g["global/wgts/wgts.type"].arrays(library="np")["wgts.type"][0])
@@ -33,14 +62,16 @@ def fast_getsyst(f, systematics, nuind, multisim_nuniv=100, slim=False, slimname
     for s in systematics:
         k = names.index(s)
         off, t, n = int(offsets[k]), int(types[k]), int(nunivs[k])
-        if t == 0:                                   # true multisim
+        if t == 0:
             if n < multisim_nuniv:
                 raise Exception("%s has %d universes, fewer than the %d requested" % (s, n, multisim_nuniv))
-            plan.append(("multisim", off, None))
-        elif t == 3 and n == 1:                      # morph unisim
-            plan.append(("morph", off, 2.0 * np.abs(_throws(s, multisim_nuniv))))
-        elif t == 3 and n > 1:                       # +/- sigma knob: first weight is +1 sigma
-            plan.append(("sigma", off, _throws(s, multisim_nuniv)))
+            plan.append(("multisim", off, n, None))
+        elif t == 3 and n == 1:
+            plan.append(("morph", off, n, 2.0 * np.abs(_throws(s, multisim_nuniv))))
+        elif t == 3 and n > 1:
+            if n > len(SIGMA_ORDER):
+                raise Exception("%s has %d stored shifts, more than SIGMA_ORDER covers" % (s, n))
+            plan.append(("sigma", off, n, _throws(s, multisim_nuniv)))
         else:
             raise Exception("Cannot decode systematic uncertainty: %s" % s)
 
@@ -60,16 +91,18 @@ def fast_getsyst(f, systematics, nuind, multisim_nuniv=100, slim=False, slimname
             raise Exception("weight vector length is not a multiple of the %d universes per neutrino" % ntot)
         nnu = counts // ntot
         mat = ak.to_numpy(ak.flatten(arr, axis=1)).reshape(-1, ntot)
-
         prod = np.ones((mat.shape[0], multisim_nuniv), dtype=np.float64)
-        for kind, off, z in plan:
+        for kind, off, n, z in plan:
             if kind == "multisim":
                 prod *= mat[:, off:off + multisim_nuniv]
-            else:
+            elif kind == "morph":
                 w = mat[:, off].astype(np.float64)
                 prod *= np.maximum(1.0 + (w[:, None] - 1.0) * z[None, :], 0.0)
+            else:
+                stored = mat[:, off:off + n].astype(np.float64)
+                prod *= np.maximum(_sigma_response(stored, z, SIGMA_MODE), 0.0)
         ent_parts.append(np.repeat(np.arange(start, stop, dtype=np.int64), nnu))
-        inu_parts.append(np.concatenate([np.arange(n, dtype=np.int64) for n in nnu if n > 0]))
+        inu_parts.append(np.concatenate([np.arange(c, dtype=np.int64) for c in nnu if c > 0]))
         w_parts.append(prod)
         del arr, mat
 
@@ -87,7 +120,6 @@ def fast_getsyst(f, systematics, nuind, multisim_nuniv=100, slim=False, slimname
 
 
 def install():
-    """Make makedf.bnbsyst / makedf.geniesyst use the fast reader for slim weights."""
     global _stock_getsyst
     from makedf import getsyst as _mod
     if _mod.getsyst is not fast_getsyst:
