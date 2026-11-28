@@ -12,6 +12,21 @@ SIGMA_MODE = "linear"
 SIGMA_ORDER = (+1, -1, +2, -2, +3, -3)
 _stock_getsyst = None
 
+# Model-switch knobs stored as [nominal (=1), alternative model]: the alternative is used as a
+# 1-sigma shift. SWITCH_MODE "symmetric": w = 1 + z (w_alt - 1), z ~ N(0,1) (RMS = full difference);
+# "morph": the branch's convention for model switches, w = 1 + 2|z| (w_alt - 1).
+SWITCH_KEYS = ("FSIReweight_SBNNuSyst_",)
+SWITCH_MODE = "symmetric"
+
+
+def _is_switch(name):
+    return any(k in name for k in SWITCH_KEYS)
+
+
+def _switch_z(name, nuniv):
+    z = _throws(name, nuniv)
+    return 2.0 * np.abs(z) if SWITCH_MODE == "morph" else z
+
 
 def _throws(name, nuniv):
     return np.array([np.random.RandomState(zlib.crc32((name + str(i)).encode())).normal(0, 1)
@@ -62,6 +77,9 @@ def fast_getsyst(f, systematics, nuind, multisim_nuniv=100, slim=False, slimname
     for s in systematics:
         k = names.index(s)
         off, t, n = int(offsets[k]), int(types[k]), int(nunivs[k])
+        if _is_switch(s):
+            plan.append(("morph", off + 1, n, _switch_z(s, multisim_nuniv)))
+            continue
         if t == 0:
             if n < multisim_nuniv:
                 raise Exception("%s has %d universes, fewer than the %d requested" % (s, n, multisim_nuniv))
@@ -131,16 +149,25 @@ def install():
 # Per-knob universes (for knob-by-knob uncertainty breakdowns)
 # ---------------------------------------------------------------------------
 def knob_tag(name):
-    """'expskin_Flux' -> 'F_expskin', 'GENIEReWeight_SBN_v1_multisigma_MaCCRES' -> 'G_MaCCRES'."""
+    """'expskin_Flux' -> 'F_expskin', 'GENIEReWeight_SBN_v1_multisigma_MaCCRES' -> 'G_MaCCRES',
+    'ZExpPCAWeighter_SBNNuSyst_ZExpPCA_multisigma_b1' -> 'G_ZExpPCA_b1',
+    'FSIReweight_SBNNuSyst_FSI_G4BCReweight_multisigma_FSIReweight' -> 'G_FSI_G4BCReweight'."""
     if name.endswith("_Flux"):
         return "F_" + name[:-len("_Flux")]
+    if "_SBNNuSyst_" in name:
+        tail = name.split("_SBNNuSyst_", 1)[1]
+        for kind in ("_multisigma_", "_multisim_"):
+            if kind in tail:
+                head, last = tail.split(kind, 1)
+                tail = head if last == name.split("_", 1)[0] else head + "_" + last
+        return "G_" + tail
     return "G_" + name.split("_", 4)[-1]
 
 
-def knob_tags():
-    """{tag: knob name} for every flux and GENIE knob used in the totals."""
+def knob_tags(genie=None):
+    """{tag: knob name} for every flux knob and every GENIE knob (default: the branch's list)."""
     from makedf import bnbsyst, geniesyst
-    knobs = list(bnbsyst.regen_systematics) + list(geniesyst.regen_systematics)
+    knobs = list(bnbsyst.regen_systematics) + list(genie if genie is not None else geniesyst.regen_systematics)
     tags = {knob_tag(k): k for k in knobs}
     if len(tags) != len(knobs):
         raise Exception("knob tags are not unique")
@@ -163,6 +190,9 @@ def fast_knob_syst(f, groups, nuind, nuniv=50, cap=10.0):
     for tag, s in groups.items():
         k = names.index(s)
         off, t, n = int(offsets[k]), int(types[k]), int(nunivs[k])
+        if _is_switch(s):
+            plan.append((tag, "morph", off + 1, n, _switch_z(s, nuniv)))
+            continue
         if t == 0:
             if n < nuniv:
                 raise Exception("%s has %d universes, fewer than the %d requested" % (s, n, nuniv))
