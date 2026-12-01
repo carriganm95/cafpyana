@@ -735,10 +735,12 @@ class VariableConfig(_BaseVariableConfig):
         return cls(
             var_save_name="electron-softmax-score",
             var_plot_name="Electron Softmax Score",
-            var_labels=[r"Electron Softmax Score", 
-            r"Electron Softmax Score", 
+            var_labels=[r"Electron Softmax Score",
+            r"Electron Softmax Score",
             r"Electron Softmax Score"],
-            bins=np.linspace(0.0, 1.0, 20),
+            # 0.05-wide bins below 0.90 (N-1 plots still show the rejected region),
+            # 0.01-wide bins in the selected region (cut: >= 0.90)
+            bins=np.concatenate([np.linspace(0.0, 0.85, 18), np.linspace(0.90, 1.0, 11)]),
             var_evt_reco_col=('rec', 'dlp', 'ele_softmax_reco', '', '', '', ''),
             var_evt_truth_col=('rec', 'dlp', 'ele_softmax_reco', '', '', '', ''),
             var_nu_col=('rec', 'dlp', 'ele_softmax_reco', '', ''),
@@ -755,10 +757,14 @@ class VariableConfig(_BaseVariableConfig):
         return cls(
             var_save_name="electron-primary-score",
             var_plot_name="Electron Primary Score",
-            var_labels=[r"Electron Primary Score", 
-            r"Electron Primary Score", 
+            var_labels=[r"Electron Primary Score",
+            r"Electron Primary Score",
             r"Electron Primary Score"],
-            bins=np.linspace(0.0, 1.0, 20),
+            # 0.05-wide bins up to 0.95, then 0.95-0.98-0.99; in the selected region (cut: >= 0.99)
+            # 0.001-wide bins up to 0.999 and three last bins 0.999-0.9995-0.9999-1.0, because
+            # the primary score piles up close to 1
+            bins=np.concatenate([np.linspace(0.0, 0.95, 20), [0.98],
+                                 np.linspace(0.99, 0.999, 10), [0.9995, 0.9999, 1.0]]),
             var_evt_reco_col=('rec', 'dlp', 'ele_primary_reco', '', '', '', ''),
             var_evt_truth_col=('rec', 'dlp', 'ele_primary_reco', '', '', '', ''),
             var_nu_col=('rec', 'dlp', 'ele_primary_reco', '', ''),

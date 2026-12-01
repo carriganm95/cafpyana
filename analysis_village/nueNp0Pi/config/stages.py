@@ -292,6 +292,11 @@ EVT_BREAKDOWN_VARS: List[Any] = [
     if not is_integrated_var_config(vc) and vc.var_save_name not in _EVT_BREAKDOWN_STALE_RECO_COL_VARS
 ] + PI0_PLOT_VARS
 EVT_BREAKDOWN_TYPE: str | Sequence[str] = ["topology", "genie"]
+import os as _os
+_PLOT_VARS = [v.strip() for v in _os.environ.get("NUENP0PI_PLOT_VARS", "").split(",") if v.strip()]
+if _PLOT_VARS:
+    EVT_BREAKDOWN_VARS = [vc for vc in EVT_BREAKDOWN_VARS if vc.var_save_name in _PLOT_VARS]
+    EVT_BREAKDOWN_TYPE = ["topology"]
 EVT_BREAKDOWN_STAGE_KEYS: Optional[Sequence[str]] = None  # None -> final stage only
 # Subdirectory (under the plots dir) these plots render to -- None -> "selection", matching
 # the pre-existing default. Set this alongside EVT_BREAKDOWN_TYPE (e.g. to "selection_genie")
